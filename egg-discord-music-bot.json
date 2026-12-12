@@ -141,7 +141,7 @@
         },
         {
             "name": "Spotify client ID",
-            "description": "Optional. Only needed to accept Spotify links. Free app at developer.spotify.com/dashboard.",
+            "description": "Optional. Needed for Spotify playlists longer than 100 tracks. Create an app at developer.spotify.com/dashboard.",
             "env_variable": "SPOTIFY_CLIENT_ID",
             "default_value": "",
             "user_viewable": true,

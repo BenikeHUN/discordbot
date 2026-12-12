@@ -4,6 +4,7 @@ import {
   Client,
   Events,
   GatewayIntentBits,
+  MessageFlags,
   OAuth2Scopes,
   PermissionsBitField,
 } from 'discord.js';
@@ -14,7 +15,7 @@ import { CommandError } from './guards.js';
 import { InteractionContext, MessageContext } from './context.js';
 import { LoopMode, allPlayers, getPlayer, playerEvents } from './player.js';
 import { BUTTON_PREFIX, VOLUME_STEP, playerComponents } from './components.js';
-import { showNowPlaying } from './now-playing.js';
+import { showError, showNowPlaying } from './now-playing.js';
 import { flushSettings, loadSettings } from './store.js';
 import { baseEmbed, trackEmbed } from './format.js';
 
@@ -61,6 +62,10 @@ const INVITE_PERMISSIONS = [
   PermissionsBitField.Flags.Connect,
   PermissionsBitField.Flags.Speak,
 ];
+
+// discord.js reports a failed event handler here as well as connection trouble,
+// and an error nobody listens for would take the whole bot down.
+client.on(Events.Error, (error) => console.error('Discord client error:', error));
 
 client.once(Events.ClientReady, (ready) => {
   console.log(`Logged in as ${ready.user.tag}`);
@@ -114,8 +119,8 @@ async function handleButton(interaction) {
     case 'queue':
       return run(commands.get('queue'), new InteractionContext(interaction));
 
-    // The track changes a moment later and announces itself with fresh buttons,
-    // so re-rendering this message now would only show a gap.
+    // The message changes a moment later anyway, to the next track or to the end
+    // of the queue, so re-rendering it now would only get in the way.
     case 'skip':
       if (!player.skip()) return refuse('Nothing to skip.');
       return interaction.deferUpdate().catch(() => {});
@@ -132,7 +137,7 @@ async function handleButton(interaction) {
 
     case 'stop':
       player.stop();
-      break;
+      return interaction.deferUpdate().catch(() => {});
 
     case 'loop':
       player.loop = LOOP_ORDER[(LOOP_ORDER.indexOf(player.loop) + 1) % LOOP_ORDER.length];
@@ -260,25 +265,29 @@ client.on(Events.MessageCreate, async (message) => {
 });
 
 // Leave on our own once every human has left the channel.
-client.on(Events.VoiceStateUpdate, (oldState) => {
+client.on(Events.VoiceStateUpdate, (oldState, newState) => {
   const player = getPlayer(oldState.guild);
   if (!player?.voiceChannelId) return;
+
+  // Someone may have dragged the bot into another channel.
+  if (newState.id === client.user.id && newState.channelId) {
+    player.voiceChannelId = newState.channelId;
+  }
 
   const channel = oldState.guild.channels.cache.get(player.voiceChannelId);
   if (!channel || channel.type === ChannelType.GuildText) return;
 
   const humans = channel.members.filter((member) => !member.user.bot).size;
-  if (humans === 0) player.scheduleLeave(true);
-  else player.clearLeaveTimer();
+  player.setAlone(humans === 0);
 });
 
 // Announce track changes in the channel where the last play command was used.
 playerEvents.on('create', (player) => {
   player.on('trackStart', (track) => {
-    if (player.suppressAnnounce) {
-      player.suppressAnnounce = false;
-      return;
-    }
+    const announced = player.suppressAnnounce === track;
+    player.suppressAnnounce = null;
+    if (announced) return;
+
     showNowPlaying(player, {
       embeds: [trackEmbed('Now playing', track)],
       components: playerComponents(player),
@@ -294,12 +303,16 @@ playerEvents.on('create', (player) => {
     });
   });
 
-  player.on('error', (error, track) => {
+  player.on('error', (error, track, { gaveUp, dropped, failures }) => {
     console.error(`Player error in guild ${player.guild.id}:`, error);
     const label = track ? `**${track.title}**` : 'the current track';
-    player.textChannel?.send({
-      embeds: [baseEmbed(null, `Could not play ${label}: ${error.message}`).setColor(0xed4245)],
-    }).catch(() => {});
+    const lines = [`Could not play ${label}: ${error.message}`];
+    if (gaveUp) {
+      lines.push(`Stopped after ${failures} failures in a row, and cleared ${dropped} queued track(s).`);
+    } else if (failures > 1) {
+      lines.push(`${failures} failures in a row.`);
+    }
+    showError(player, { embeds: [baseEmbed(null, lines.join('\n\n')).setColor(0xed4245)] });
   });
 });
 

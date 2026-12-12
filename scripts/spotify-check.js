@@ -83,12 +83,10 @@ if (!track && !album) {
   console.log('  Nothing works. The app itself is restricted, or the credentials belong');
   console.log('  to an app that was removed. Check it on developer.spotify.com/dashboard.');
 } else if (!items && !legacy) {
-  console.log('  Tracks and albums work, playlist contents do not. Since February 2026');
-  console.log('  Spotify returns a playlist to an application token as metadata only.');
-  console.log('  The contents go to a login belonging to the owner and to nobody else.');
-  console.log('  Nothing about the playlist settings changes this, and the bot cannot');
-  console.log('  work around it. Use an album or track link, or a YouTube playlist.');
-  if (meta) console.log('  The metadata call succeeding above is exactly that behaviour.');
+  console.log('  Tracks and albums work, this playlist does not. Either it is private, or');
+  console.log('  Spotify made it itself, and those are never handed out to apps. The bot');
+  console.log('  then falls back to the embed page, which stops at 100 tracks.');
+  if (meta) console.log('  The metadata did load, so the link itself is right.');
 } else {
   console.log('  Playlist contents came back, so this app can still read them. If a');
   console.log('  playlist link still fails, the problem is elsewhere.');

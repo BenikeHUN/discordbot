@@ -101,7 +101,7 @@ export const config = {
   leaveTimeout: intEnv('LEAVE_TIMEOUT', 120, { max: 86_400 }) * 1000,
   tempDir: path.join(projectRoot, 'tmp'),
   dataDir: path.join(projectRoot, 'data'),
-  maxQueueSize: 500,
+  maxQueueSize: 2000,
   defaultVolume: intEnv('DEFAULT_VOLUME', 100, { max: 1000 }),
   maxVolume: intEnv('MAX_VOLUME', 200, { max: 1000 }),
   volumeRampMs: intEnv('VOLUME_RAMP_MS', 1500, { max: 10_000 }),

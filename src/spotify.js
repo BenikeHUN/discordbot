@@ -4,16 +4,20 @@ const ACCOUNTS = 'https://accounts.spotify.com/api/token';
 const API = 'https://api.spotify.com/v1';
 const LINK_RE = /(?:open\.spotify\.com\/(?:intl-[a-z-]+\/)?|spotify:)(track|album|playlist)[/:]([A-Za-z0-9]+)/i;
 
+// Node waits five minutes by default, with the person who asked left waiting.
+const request = (url, options = {}) => fetch(url, {
+  ...options,
+  signal: AbortSignal.timeout(15_000),
+});
+
 let cachedToken = null;
 let tokenExpiresAt = 0;
 
-// Spotify's February 2026 change: a playlist now returns its contents only to
-// the token of the person who owns it. An application token has no owner, so it
-// gets metadata and nothing else, whatever the playlist's privacy setting says.
-const PLAYLISTS_CLOSED = 'Spotify stopped giving playlist contents to apps in February 2026. '
-  + 'Only a login belonging to the owner can read them now, so nothing about the '
-  + 'playlist settings will help, and this is not something the bot can work around. '
-  + 'Album and track links still work, and a YouTube playlist link works too.';
+// The embed page never lists more than this, whatever the real length.
+const EMBED_LIMIT = 100;
+
+const PLAYLIST_REFUSED = 'Spotify would not hand out that playlist. It has to be public, and the '
+  + 'playlists Spotify makes itself are not available to apps.';
 
 export function isSpotifyUrl(value) {
   return LINK_RE.test(value);
@@ -28,7 +32,7 @@ async function getToken() {
     .from(`${config.spotifyClientId}:${config.spotifyClientSecret}`)
     .toString('base64');
 
-  const response = await fetch(ACCOUNTS, {
+  const response = await request(ACCOUNTS, {
     method: 'POST',
     headers: {
       Authorization: `Basic ${credentials}`,
@@ -63,7 +67,7 @@ async function describeFailure(response) {
   }
 
   if (response.status === 403 || response.status === 404) {
-    if (response.url.includes('/playlists/')) return PLAYLISTS_CLOSED;
+    if (response.url.includes('/playlists/')) return PLAYLIST_REFUSED;
 
     return `Spotify refused that link${detail ? `: ${detail}` : ''}. `
       + 'Check that it is public and still exists.';
@@ -77,7 +81,7 @@ async function describeFailure(response) {
 async function api(pathOrUrl) {
   const token = await getToken();
   const url = pathOrUrl.startsWith('http') ? pathOrUrl : `${API}${pathOrUrl}`;
-  let response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  let response = await request(url, { headers: { Authorization: `Bearer ${token}` } });
 
   // A token can lapse between being handed out and being used. One retry with
   // a fresh one costs little and saves the user a confusing failure.
@@ -85,7 +89,7 @@ async function api(pathOrUrl) {
     cachedToken = null;
     tokenExpiresAt = 0;
     const retryToken = await getToken();
-    response = await fetch(url, { headers: { Authorization: `Bearer ${retryToken}` } });
+    response = await request(url, { headers: { Authorization: `Bearer ${retryToken}` } });
   }
 
   if (!response.ok) throw new Error(await describeFailure(response));
@@ -171,9 +175,7 @@ async function fromApi(kind, id, requestedBy, limit) {
     .filter((raw) => raw && raw.id && raw.type !== 'episode')
     .map((raw) => toTrack(raw, requestedBy));
 
-  // Metadata came back but no contents, which is exactly what an app token gets
-  // for a playlist it does not own.
-  if (tracks.length === 0) throw new Error(PLAYLISTS_CLOSED);
+  if (tracks.length === 0) throw new Error(PLAYLIST_REFUSED);
   return { playlistTitle: playlist.name || 'Spotify playlist', tracks };
 }
 
@@ -182,12 +184,12 @@ const NEXT_DATA = /<script id="__NEXT_DATA__" type="application\/json">(.+?)<\/s
 
 /**
  * The page Spotify serves for embedding carries the whole track list as JSON,
- * with no credentials involved. It is what the Web API stopped handing out in
- * February 2026, and it covers the editorial playlists the API never allowed.
- * Undocumented, so the official API stays behind it as a fallback.
+ * with no credentials involved, and it covers the editorial playlists the Web
+ * API refuses. It stops at EMBED_LIMIT tracks though, and it is undocumented, so
+ * the official API covers long lists and stands in if the page changes shape.
  */
 async function fetchEntity(kind, id) {
-  const response = await fetch(`${EMBED}/${kind}/${id}`, {
+  const response = await request(`${EMBED}/${kind}/${id}`, {
     headers: {
       'User-Agent': 'Mozilla/5.0 (compatible; discord-music-bot)',
       'Accept-Language': 'en',
@@ -257,12 +259,25 @@ export async function resolveSpotify(link, requestedBy, limit) {
   const [, rawKind, id] = link.match(LINK_RE);
   const kind = rawKind.toLowerCase();
 
+  let result;
   try {
-    return await fromEmbed(kind, id, requestedBy, limit);
+    result = await fromEmbed(kind, id, requestedBy, limit);
   } catch (error) {
-    // The official API only helps where credentials exist, and it can read
-    // less than the embed does, so it is a fallback rather than the first try.
     if (!isConfigured()) throw error;
     return fromApi(kind, id, requestedBy, limit);
   }
+
+  if (result.tracks.length < EMBED_LIMIT || limit <= EMBED_LIMIT) return result;
+
+  // A full page means the list probably goes on. Only the API can say, and
+  // when it cannot be asked the first hundred still beat nothing.
+  if (isConfigured()) {
+    try {
+      const full = await fromApi(kind, id, requestedBy, limit);
+      return full.tracks.length > result.tracks.length ? full : result;
+    } catch (error) {
+      console.warn(`Could not read past ${EMBED_LIMIT} tracks of ${kind} ${id}: ${error.message}`);
+    }
+  }
+  return { ...result, truncated: true };
 }

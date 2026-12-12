@@ -36,7 +36,11 @@ COPY --chown=node:node scripts ./scripts
 COPY --chown=node:node src ./src
 COPY --chown=node:node docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+# The bot writes here as node. A fresh volume takes its owner from the image, so
+# without this data/ would belong to root and no setting could be saved.
+RUN mkdir -p data tmp \
+  && chown node:node data tmp \
+  && chmod +x /usr/local/bin/docker-entrypoint.sh
 
 # node owns bin/ so yt-dlp can replace its own binary at runtime.
 USER node

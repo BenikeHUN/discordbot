@@ -1,6 +1,10 @@
 import { spawn } from 'node:child_process';
 import { config, ytDlpEnv } from './config.js';
+import { isSameSong, pickClosest } from './match.js';
 import { isSpotifyUrl, resolveSpotify } from './spotify.js';
+
+// A lookup that hangs would hold up the whole queue behind it.
+const LOOKUP_TIMEOUT_MS = 90_000;
 
 const URL_RE = /^https?:\/\//i;
 
@@ -26,6 +30,17 @@ function baseArgs() {
   return args;
 }
 
+/**
+ * Asks nicely first: yt-dlp unpacks itself into a scratch directory on every run
+ * and only removes it when it is allowed to exit cleanly.
+ */
+function terminate(child) {
+  const running = () => child.exitCode === null && child.signalCode === null;
+  if (!running()) return;
+  child.kill('SIGTERM');
+  setTimeout(() => { if (running()) child.kill('SIGKILL'); }, 3_000).unref();
+}
+
 function runJson(args) {
   return new Promise((resolve, reject) => {
     const child = spawn(config.ytDlpPath, args, {
@@ -36,16 +51,22 @@ function runJson(args) {
 
     let out = '';
     let err = '';
+    const timer = setTimeout(() => {
+      reject(new Error('YouTube took too long to answer.'));
+      terminate(child);
+    }, LOOKUP_TIMEOUT_MS);
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk) => { out += chunk; });
     child.stderr.on('data', (chunk) => { err += chunk; });
 
     child.on('error', (error) => {
+      clearTimeout(timer);
       reject(new Error(`Could not start yt-dlp (${config.ytDlpPath}): ${error.message}`));
     });
 
     child.on('close', (code) => {
+      clearTimeout(timer);
       if (code !== 0) {
         reject(new Error(err.trim().split('\n').pop() || `yt-dlp exited with code ${code}`));
         return;
@@ -121,11 +142,12 @@ export async function resolveQuery(query, requestedBy) {
   const trimmed = query.trim();
 
   if (isSpotifyUrl(trimmed)) {
-    const { playlistTitle, tracks } = await resolveSpotify(trimmed, requestedBy, config.maxQueueSize);
+    const { playlistTitle, tracks, truncated } = await resolveSpotify(trimmed, requestedBy, config.maxQueueSize);
     return {
       source: tracks.length > 1 ? 'playlist' : 'url',
       playlistTitle,
       tracks,
+      truncated,
     };
   }
 
@@ -186,6 +208,37 @@ export async function search(query, limit, requestedBy) {
     .map((entry) => toTrack(entry, requestedBy));
 }
 
+/**
+ * The top song on YouTube Music. Its songs shelf holds the album recordings,
+ * the same ones Spotify has, where ordinary YouTube leads with music videos and
+ * their intros. It also finds songs the ordinary search returns nothing for.
+ */
+async function searchMusic(track) {
+  const info = await runJson([
+    ...baseArgs(),
+    '--dump-single-json',
+    '--playlist-items', '1',
+    `https://music.youtube.com/search?q=${encodeURIComponent(track.searchQuery)}#songs`,
+  ]);
+  const song = info.entries?.find(Boolean);
+  if (!song) return null;
+  return {
+    ...toTrack(song, track.requestedBy),
+    author: [...(song.artists ?? []), song.channel ?? song.uploader].filter(Boolean).join(', '),
+  };
+}
+
+/** Finds the audio for a track that only came with a title, artist and length. */
+export async function findSong(track) {
+  const song = await searchMusic(track).catch(() => null);
+  if (song && isSameSong(track, song)) return song;
+
+  const results = await search(track.searchQuery, 10, track.requestedBy);
+  const match = pickClosest(track, results) ?? results[0] ?? song;
+  if (!match) throw new Error(`Found nothing on YouTube for "${track.searchQuery}".`);
+  return match;
+}
+
 /** Fills in the fields a flat listing left out, just before playback. */
 export async function hydrateTrack(track) {
   const info = await runJson([
@@ -213,10 +266,15 @@ export async function hydrateTrack(track) {
  * Spawns yt-dlp and pipes its output through ffmpeg, producing signed 16 bit
  * little endian PCM at 48 kHz stereo. PCM rather than Ogg/Opus because inline
  * volume has to scale the samples before they are encoded.
+ *
+ * thorough lets yt-dlp run YouTube's own player code, using the Node this bot
+ * already runs on. That avoids the odd HTTP 403 (none in 50 tracks, against
+ * around one in twelve) but takes about six seconds longer to start.
  */
-export function createTrackStream(track) {
+export function createTrackStream(track, { thorough = false } = {}) {
   const ytdlp = spawn(config.ytDlpPath, [
     ...baseArgs(),
+    ...(thorough ? ['--js-runtimes', `node:${process.execPath}`] : []),
     '--no-playlist',
     '--quiet',
     '--format', 'bestaudio[acodec=opus]/bestaudio/best',
@@ -251,15 +309,8 @@ export function createTrackStream(track) {
   ytdlp.stdout.pipe(ffmpeg.stdin);
 
   const destroy = () => {
-    // SIGTERM first: yt-dlp unpacks itself into a scratch directory on every
-    // run and only removes it when it is allowed to exit cleanly.
-    ytdlp.kill('SIGTERM');
-    ffmpeg.kill('SIGTERM');
-
-    setTimeout(() => {
-      if (ytdlp.exitCode === null && !ytdlp.killed) ytdlp.kill('SIGKILL');
-      if (ffmpeg.exitCode === null) ffmpeg.kill('SIGKILL');
-    }, 3_000).unref();
+    terminate(ytdlp);
+    terminate(ffmpeg);
   };
 
   ytdlp.on('close', (code) => {
@@ -274,6 +325,10 @@ export function createTrackStream(track) {
   return {
     stream: ffmpeg.stdout,
     destroy,
-    getError: () => ytDlpError.trim().split('\n').filter(Boolean).pop() || null,
+    /** What yt-dlp complained about, or null when it finished cleanly. */
+    getError: () => {
+      if (ytdlp.exitCode === 0) return null;
+      return ytDlpError.trim().split('\n').filter(Boolean).pop() || null;
+    },
   };
 }

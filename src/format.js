@@ -3,7 +3,9 @@ import { EmbedBuilder } from 'discord.js';
 export const ACCENT = 0x5865f2;
 
 export function formatDuration(seconds) {
-  if (!Number.isFinite(seconds) || seconds <= 0) return 'LIVE';
+  // Only a missing length means a live stream. Zero is a real value: a track that
+  // has just started, or an empty queue's total.
+  if (!Number.isFinite(seconds) || seconds < 0) return 'LIVE';
   const total = Math.round(seconds);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);

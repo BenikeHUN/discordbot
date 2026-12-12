@@ -185,23 +185,28 @@ the default search.
 
 **Spotify is a bridge, not a source.** Spotify does not allow third parties to
 stream its audio. So a Spotify link is read for its track list, and the audio
-comes from the matching YouTube video. Convenient for pasting a playlist your
+comes from the matching song on YouTube. Convenient for pasting a playlist your
 friends already share, but the sound quality and the match are YouTube's.
 
-Track lists come from the page Spotify serves for embedding, which carries the
-whole list as JSON and needs no credentials, so tracks, albums and playlists
-all work out of the box, including the editorial playlists Spotify assembles
-itself. That page is undocumented, so `SPOTIFY_CLIENT_ID` and
-`SPOTIFY_CLIENT_SECRET` remain as a fallback if it ever changes shape, and
-`node scripts/spotify-check.js <url>` reports what that fallback can reach.
+Track lists come from the page Spotify serves for embedding, which needs no
+credentials, so tracks, albums and playlists all work out of the box, including
+the editorial playlists Spotify assembles itself. That page stops at 100 tracks.
 
-The official Web API is the fallback rather than the first choice because it
-now reads less: since February 2026 an application token receives a playlist's
-metadata and not its contents, which go only to a login belonging to the owner.
+For longer lists, set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`. When the
+page comes back full, the bot asks the official Web API for the whole list
+instead. The playlist has to be public, and the app's owner needs Spotify
+Premium. Spotify's own playlists are never handed out that way, so those stay at
+100, and the reply says when a list was cut short. The queue holds 2000 tracks.
+`node scripts/spotify-check.js <url>` reports what your credentials can reach.
 
-The YouTube lookup for a Spotify track happens when the track is about to
-play, not when it is queued, so pasting a 200 track playlist costs one page
-fetch rather than 200 searches.
+Each Spotify track is looked up among the songs on YouTube Music, which carry the
+album recording rather than a music video with an intro. The result has to match
+on title, artist and length. If it does not, the bot picks the closest of ten
+ordinary YouTube results, judged the same way. `.play` with search terms still
+uses ordinary YouTube, since there a video or a live version may be the point.
+
+The lookup happens while the track before it plays, not when it is queued, so
+pasting a 200 track playlist does not cost 200 searches.
 
 ## How playback works
 
@@ -254,7 +259,8 @@ the newest nightly:
 npm run setup-ytdlp
 ```
 
-This is the first thing to try for any playback failure. If it is still broken
+A single 403 now and then is normal and the bot retries on its own, so this is
+for when it keeps happening. If it is still broken
 afterwards, the video itself needs cookies (see above).
 
 **The bot ignores `.play`.** Either the Message Content intent is off in the
@@ -278,6 +284,7 @@ going above it.
 ```
 bin/                  yt-dlp, downloaded for this platform by npm install
 tmp/                  scratch space yt-dlp unpacks itself into
+  match.js            whether a YouTube result is the Spotify track meant
 data/                 remembered per server settings
 src/
   index.js            client, prefix and slash routing, auto leave
