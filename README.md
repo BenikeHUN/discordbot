@@ -7,13 +7,10 @@ Spotify links.
 
 ## Requirements
 
-- Node.js 18.17 or newer (tested on 24)
+- Node.js 22.12 or newer (tested on 24)
 - A Discord application with a bot user
 
-Nothing has to compile. The only native module, `@discordjs/opus`, is an
-optional dependency: where it installs it is used for the faster Opus encoding,
-and where it cannot, the pure JavaScript `opusscript` takes over and everything
-keeps working. No Python is needed either.
+Nothing has to compile, and no Python is needed either.
 
 `npm install` fetches both binaries it needs. ffmpeg comes from `ffmpeg-static`,
 and `scripts/setup-ytdlp.js` downloads the self contained yt-dlp build matching
@@ -112,9 +109,7 @@ cp .env.example .env      # fill in DISCORD_TOKEN and CLIENT_ID
 docker compose up -d --build
 ```
 
-The image is Debian based. The build stage carries a C++ toolchain so the
-optional opus module can compile if no prebuild matches your Node version; the
-runtime stage does not, and only carries `node_modules`, `bin/` and the source.
+The image is Debian based, and carries only `node_modules`, `bin/` and the source.
 
 `UPDATE_YTDLP_ON_START` is on in the compose file, so every start pulls the
 current yt-dlp nightly. That means a `docker compose restart` is usually enough
@@ -139,7 +134,7 @@ To use cookies, put `cookies.txt` next to the compose file, uncomment the
 Import `egg-discord-music-bot.json` in the panel under Admin, Nests, Import
 Egg, then create a server from it.
 
-The egg is built around what those containers actually are, and three details
+The egg is built around what those containers actually are, and two details
 matter if you edit it:
 
 - The startup command has to stay a single command. The yolks entrypoint runs
@@ -149,10 +144,6 @@ matter if you edit it:
 - The installation container has to run as root. The yolks runtime images
   default to the `container` user, which cannot even read the install script
   Wings writes, so the install step uses a plain `node` image.
-- That node image has to match the runtime image's Debian release. The native
-  Opus encoder is resolved by glibc version, so a build produced on a different
-  release will not load, and playback quietly drops to the slower pure
-  JavaScript encoder.
 
 Two ways to get the code in:
 
@@ -225,8 +216,9 @@ smooth they are but never how long they take.
 
 PCM rather than letting ffmpeg emit Opus directly, because volume has to be
 adjustable while a track is playing, and that means touching the samples before
-they are encoded. Encoding uses `@discordjs/opus` when it is available and
-`opusscript` when it is not, so no host is locked out by a missing toolchain.
+they are encoded. Encoding uses `opusscript`, which is plain JavaScript. The
+native `@discordjs/opus` saves about 0.2% of one core per server, and its
+installer depends on a `tar` release with known vulnerabilities, so it was dropped.
 `@noble/ciphers` provides the voice encryption in pure JavaScript.
 
 ## Troubleshooting
@@ -243,12 +235,10 @@ once need it twice over. The bot points yt-dlp at `tmp/` beside the code
 instead, so this should not come up; if it does, check that the server has
 free disk quota there.
 
-**The server's disk keeps growing with every reinstall.** Two things caused
-that. The native Opus build left around fifty megabytes of object files and
-bundled sources behind, and npm's download cache lives in the server directory
-and is never cleared, so it grew on every install. Both are cleaned up now, on
-start as well as after an install, so a restart reclaims the space without a
-reinstall. What remains is roughly 115 MB of dependencies, of which ffmpeg is
+**The server's disk keeps growing with every reinstall.** npm's
+download cache lives in the server directory and is never cleared on its own, so
+it grew on every install. It is cleared after each install now. What remains is
+roughly 110 MB of dependencies, of which ffmpeg is
 80 MB, plus a 40 MB yt-dlp.
 
 **HTTP 403, "Requested format is not available", or playback that used to
@@ -284,7 +274,6 @@ going above it.
 ```
 bin/                  yt-dlp, downloaded for this platform by npm install
 tmp/                  scratch space yt-dlp unpacks itself into
-  match.js            whether a YouTube result is the Spotify track meant
 data/                 remembered per server settings
 src/
   index.js            client, prefix and slash routing, auto leave
@@ -295,6 +284,7 @@ src/
   player.js           per guild queue, voice connection, playback state
   youtube.js          yt-dlp metadata and the yt-dlp to ffmpeg stream
   spotify.js          Spotify track lists, bridged to a YouTube search
+  match.js            whether a YouTube result is the Spotify track meant
   store.js            per server settings, saved to data/guilds.json
   components.js       now playing buttons, drawn from player state
   now-playing.js      the one message per guild, edited or reposted

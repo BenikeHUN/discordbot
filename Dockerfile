@@ -1,11 +1,8 @@
-# Debian rather than Alpine on purpose: @discordjs/opus resolves a prebuilt
-# glibc binary there, and ffmpeg-static only publishes glibc builds.
+# Debian rather than Alpine on purpose: ffmpeg-static only publishes glibc builds.
 FROM node:24-bookworm-slim AS deps
 
-# python3, make and g++ are only needed if node-pre-gyp cannot find a prebuilt
-# opus binary for this Node version and has to compile it.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates python3 make g++ \
+  && apt-get install -y --no-install-recommends ca-certificates \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
